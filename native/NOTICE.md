@@ -6,6 +6,10 @@ The native implementation comes from [Hustler by CoinTosser and contributors](ht
 
 Hustler declares GPL-3.0-or-later. New integration code uses GPL-3.0-or-later. Retain each file's own terms, including the GPL-3.0 notices where present. Use the common GPL version 3 terms for the combined work. This software comes without warranty. The title and separately obtained Microsoft and NVIDIA files have their own terms. They are excluded from this source and package.
 
+## VODKA Continued changes on 2026-12-30
+
+* Shared crate `crates/larp-xefg` adds opt-in (`LARP_XESS_MFG_UNLOCK=1`) multi-frame unlock and per-frame pacing for Intel `libxess_fg.dll` 1.3.1.78 (XeSS SDK 3.0.1 / 3.0.2) on non-Intel GPUs, wired into both Legacy (`crates/larp-gpu/src/xefg.rs`) and Native (`native/crates/hustler-pc/src/render/xefg.rs`). Credits under GPL-3.0-or-later: OptiScaler / AMD-NR `XeFGUnlock`, Coldwood1026 `XeFGPacing.h`, `HJY-hajiyang/VDL-FSR`, and Siley.
+
 ## VODKA Continued changes on 2026-12-29
 
 * Native uses [skuza-oss’s async compute switch](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/fb9c548d3625c119561780e0c21ef8f8f5184d88) with [Normal’s default](https://git.gtahub.st/ClemEsBot1/vodka-continued/commit/6d08b4deb60ee48fc2fb248d65d1a0fea0d3e803). Native keeps separate dispatch queues and fences.

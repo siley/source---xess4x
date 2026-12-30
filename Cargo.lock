@@ -307,6 +307,7 @@ dependencies = [
  "larp-pipeline",
  "larp-shader",
  "larp-tracy",
+ "larp-xefg",
  "serde",
  "serde_json",
  "smallvec",
@@ -412,6 +413,14 @@ dependencies = [
 [[package]]
 name = "larp-ultrawide"
 version = "0.1.0"
+
+[[package]]
+name = "larp-xefg"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+ "windows-sys",
+]
 
 [[package]]
 name = "lazy_static"

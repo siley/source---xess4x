@@ -19,6 +19,7 @@ larp-ultrawide.workspace = true
 larp-loader.workspace = true
 larp-overlay = { path = "../../../crates/larp-overlay" }
 larp-pe.workspace = true
+larp-xefg.workspace = true
 larp-tracy.workspace = true
 memchr.workspace = true
 serde = { version = "1", features = ["derive"] }

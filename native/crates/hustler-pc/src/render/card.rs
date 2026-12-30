@@ -38,6 +38,7 @@ pub(super) struct Card {
     pub(super) device: ID3D12Device,
     pub(super) graphics: ID3D12CommandQueue,
     amd: bool,
+    intel: bool,
     pub(super) nvidia: bool,
     pub(super) memory: u64,
     /// (Kept, so that the samplers keep their places.)
@@ -246,6 +247,7 @@ fn cards() -> Result<Vec<(IDXGIAdapter1, DXGI_ADAPTER_DESC1)>, String> {
 }
 
 const AMD: u32 = 0x1002;
+const INTEL: u32 = 0x8086;
 
 fn preferred_is_amd<T>(cards: &[(T, DXGI_ADAPTER_DESC1)], requested: Option<&str>) -> bool {
     let pick = match requested.filter(|id| !id.is_empty()) {
@@ -269,6 +271,10 @@ pub(super) fn has_amd() -> bool {
 
 pub(super) fn is_amd() -> bool {
     get().is_some_and(|card| card.amd)
+}
+
+pub(super) fn is_intel() -> bool {
+    get().is_some_and(|card| card.intel)
 }
 
 #[cfg(test)]
@@ -447,7 +453,15 @@ pub(super) fn make() -> Result<(), String> {
         if !super::only_collects() && super::only_compiles().is_none() && std::env::var_os("VODKA_NATIVE_VALIDATE").is_none() {
             observed::adapter(name, said.VendorId, driver);
         }
-        let _ = CARD.set(Card { device, graphics, amd: said.VendorId == AMD, nvidia: said.VendorId == driver_profile::NVIDIA, memory: said.DedicatedVideoMemory as u64, _samplers: samplers });
+        let _ = CARD.set(Card {
+            device,
+            graphics,
+            amd: said.VendorId == AMD,
+            intel: said.VendorId == INTEL,
+            nvidia: said.VendorId == driver_profile::NVIDIA,
+            memory: said.DedicatedVideoMemory as u64,
+            _samplers: samplers,
+        });
         return Ok(());
     }
     Err(if refused.is_empty() { "this PC has no graphics card".into() } else { refused.join("; ") })

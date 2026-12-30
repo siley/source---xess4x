@@ -1,3 +1,4 @@
+// VODKA Continued, 2026-12-30. Wire opt-in shared XeSS 3x/4x unlock and pacing (larp-xefg) into Native.
 // VODKA Continued, 2026-12-28. Apply skuzadev's XeLL wait and recovery handling (0e53bc94) to Native.
 // VODKA Continued, 2026-12-28. Use Normal's seven F10 tabs, layout and controls in Native.
 // VODKA Continued, 2026-12-28. Report Sinkleberg's FSR and XeSS generators (#440) alongside DLSS-G in F10.
@@ -9,8 +10,8 @@ use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
 use std::sync::atomic::{
-    AtomicBool,
-    Ordering::{Acquire, Release},
+    AtomicBool, AtomicU32,
+    Ordering::{Acquire, Relaxed, Release},
 };
 
 use windows::Win32::Foundation::HWND;
@@ -166,6 +167,7 @@ static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 static PRESENTS: AtomicBool = AtomicBool::new(false);
 static DECLINED: AtomicBool = AtomicBool::new(false);
+static UNLOCKED: AtomicU32 = AtomicU32::new(0);
 
 pub(super) fn declined() {
     DECLINED.store(true, Release);
@@ -190,10 +192,21 @@ fn load() -> Result<Api, String> {
     let dir = upscale::folder("xess", &FILES).ok_or("missing XeSS FG or XeLL")?;
     let xell = upscale::load(&dir, FILES[1])?;
     let fg = upscale::load(&dir, FILES[0])?;
-    if super::xeunlock::enabled() {
-        match super::xeunlock::apply(fg as *mut c_void, 5) {
-            Ok(build) => tracing::info!(%build, "XeSS frame generation: Native unlocked up to 6x"),
-            Err(why) => tracing::warn!(%why, "XeSS frame generation: Native unlock skipped"),
+    if larp_xefg::unlock_opted_in() {
+        let is_intel = super::card::is_intel();
+        if !is_intel {
+            match larp_xefg::prepare_mfg(fg as *mut c_void, 3, is_intel) {
+                Ok(unlocked) => {
+                    UNLOCKED.store(unlocked.max_interpolated, Relaxed);
+                    tracing::info!(
+                        build = unlocked.build,
+                        most = unlocked.max_interpolated + 1,
+                        paced = unlocked.paced,
+                        "XeSS frame generation: Native unlocked past Intel's 2x cap"
+                    );
+                }
+                Err(why) => tracing::warn!(%why, "XeSS frame generation: Native unlock skipped"),
+            }
         }
     }
     let find = upscale::export;
@@ -331,10 +344,11 @@ pub(super) fn swap_chain(
     let mut props = Properties::default();
     // SAFETY: a live FG context and room for the answer.
     checked("properties", unsafe { (api.properties)(fg, &mut props) })?;
-    if props.max_supported_interpolations == 0 {
+    let max_interpolated = props.max_supported_interpolations.max(UNLOCKED.load(Relaxed));
+    if max_interpolated == 0 {
         return Err("no supported interpolation count".into());
     }
-    let offered = props.max_supported_interpolations.saturating_add(1);
+    let offered = max_interpolated.saturating_add(1);
     let swap = proxy.cast().map_err(|e| format!("proxy cast: {e}"))?;
     // SAFETY: initialized proxy. Start plain until there is a complete set of tags.
     checked("initial disable", unsafe { (api.set_enabled)(fg, 0) })?;
@@ -449,8 +463,13 @@ impl Running {
     }
 
     pub(super) fn disable(&mut self) -> Result<(), String> {
+        let was_enabled = self.enabled;
         // SAFETY: live context, between presents.
-        self.timing.disable(&mut self.enabled, || unsafe { (self.api.set_enabled)(self.fg.0, 0) })
+        let result = self.timing.disable(&mut self.enabled, || unsafe { (self.api.set_enabled)(self.fg.0, 0) });
+        if was_enabled && !self.enabled && UNLOCKED.load(Relaxed) > 1 {
+            larp_xefg::reset_pacing_state();
+        }
+        result
     }
 }
 
@@ -518,14 +537,18 @@ impl Running {
             incoming_state: state.0,
         };
         let (view, projection) = camera.matrices();
+        let unlocked = UNLOCKED.load(Relaxed) > 1;
         let constants = FrameConstants {
             view,
             projection,
             jitter: s.jitter,
             motion_scale: s.motion_scale.map(|v| if v == 0.0 { 1.0 } else { v }),
             reset_history: u32::from(s.reset || !self.enabled),
-            frame_render_time: 0.0,
+            frame_render_time: if unlocked { larp_xefg::render_time_ms() as f32 } else { 0.0 },
         };
+        if unlocked {
+            larp_xefg::note_fed_frame_time(f64::from(constants.frame_render_time));
+        }
         // SAFETY: open list. ONLY_NOW records copies on this list. Flight retains the inputs until its fence passes.
         unsafe {
             for data in [

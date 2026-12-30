@@ -83,7 +83,10 @@ pub(super) const ANY_RADEON: &str = "LARP_NATIVE_RADEON";
 
 /// Why this PC cannot run it, as far as the launcher knows (`nativeBlocked` in `controls.ts` says the same).
 /// The renderer itself checks the card before it prepares anything.
-pub(super) fn refused(_arch: &str, os: &str, _any_radeon: bool) -> Option<&'static str> {
+pub(super) fn refused(arch: &str, os: &str, any_radeon: bool) -> Option<&'static str> {
+    if matches!(arch, "rdna2" | "rdna3") && !any_radeon {
+        return Some("Native does not run reliably on Radeon RX 6000 and RX 7000 cards yet. Choose Legacy.");
+    }
     let build: u32 = os.split("10.0.").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
     (build < 19045).then_some("Native needs Windows 10 22H2 or newer.")
 }

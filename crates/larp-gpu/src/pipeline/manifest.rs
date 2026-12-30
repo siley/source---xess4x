@@ -322,6 +322,11 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DLSS_JITTER_32",
     "LARP_RR_PRESET",
     "LARP_XESS_FG",
+    "LARP_XESS_MFG_UNLOCK",
+    "LARP_XESS_FG_PACING",
+    "LARP_XESS_FG_SCHED",
+    "LARP_XESS_FG_STALL_GAP",
+    "LARP_XESS_FG_DEADLINE_SHIFT",
     // The hosted ultrawide UI plane only changes the title's buffer layout.
     "LARP_UW_MAP",
     "LARP_4K_UI_PLANE",

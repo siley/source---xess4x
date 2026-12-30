@@ -205,6 +205,7 @@ dependencies = [
  "larp-pe",
  "larp-tracy",
  "larp-ultrawide",
+ "larp-xefg",
  "memchr",
  "serde",
  "serde_json",
@@ -384,6 +385,14 @@ dependencies = [
 [[package]]
 name = "larp-ultrawide"
 version = "0.1.0"
+
+[[package]]
+name = "larp-xefg"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+ "windows-sys",
+]
 
 [[package]]
 name = "lazy_static"

@@ -160,14 +160,14 @@ struct Api {
     xell_marker: unsafe extern "C" fn(Handle, u32, u32) -> i32,
 }
 
-const MOST_MULTIPLIER: u32 = 6;
+const MOST_MULTIPLIER: u32 = 4;
 
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 static UNLOCKED: AtomicU32 = AtomicU32::new(0);
 
 /// The multiplier asked for (`LARP_XESS_FG` or `settings.ini` `frame_generator = xess`:
-/// 2 to 6; anything else: off).
+/// 2 to 4; anything else: off).
 fn asked() -> u32 {
     static ASKED: OnceLock<u32> = OnceLock::new();
     *ASKED.get_or_init(|| match std::env::var("LARP_XESS_FG") {
@@ -311,16 +311,22 @@ fn load() -> Result<Api, String> {
     };
     let xell = open("libxell.dll")?;
     let fg = open("libxess_fg.dll")?;
-	if asked() > 0 && crate::xeunlock::enabled() {
-        const MOST: u32 = MOST_MULTIPLIER - 1;
-        match crate::xeunlock::apply(fg, MOST) {
-            Ok(build) => {
-                UNLOCKED.store(MOST, Relaxed);
-                tracing::info!(%build, most = MOST + 1, "XeSS frame generation: unlocked for more than one generated frame");
-                // The library paces only one generated frame itself: above 2x the rest would come in a clump.
-                crate::xepacing::install(fg);
+    if asked() > 2 && larp_xefg::unlock_opted_in() {
+        let is_intel = crate::vendor::policy().vendor == crate::vendor::Vendor::Intel;
+        if !is_intel {
+            const MOST: u32 = MOST_MULTIPLIER - 1;
+            match larp_xefg::prepare_mfg(fg.cast(), MOST, is_intel) {
+                Ok(unlocked) => {
+                    UNLOCKED.store(unlocked.max_interpolated, Relaxed);
+                    tracing::info!(
+                        build = unlocked.build,
+                        most = unlocked.max_interpolated + 1,
+                        paced = unlocked.paced,
+                        "XeSS frame generation: unlocked past Intel's 2x cap"
+                    );
+                }
+                Err(why) => tracing::warn!(%why, "XeSS frame generation: not unlocked past Intel's 2x cap"),
             }
-            Err(why) => tracing::warn!(%why, "XeSS frame generation: not unlocked past Intel's cap"),
         }
     }
     let find = |m, name: &CStr| -> Result<usize, String> {
@@ -593,7 +599,7 @@ fn build(
     if interpolated == 0 {
         return Err("no supported interpolation count".into());
     }
-    // SAFETY: the count is within the reported range.
+    // SAFETY: the count is within the reported (or unlocked) range.
     checked("interpolation count", unsafe { (api.set_interpolated)(fg, interpolated) })?;
     let swap_chain = proxy.cast().map_err(|e| format!("proxy cast: {e}"))?;
     let most = max_interpolated.saturating_add(1);
@@ -684,15 +690,18 @@ pub(crate) fn tag(
     };
     let rest = crate::dlssfg::XEFG_INPUT_STATE;
     let (view, projection) = input.camera.map_or((IDENTITY, IDENTITY), |(v, p)| (flat(v), flat(p)));
-	let constants = FrameConstants {
+    let unlocked = UNLOCKED.load(Relaxed) > 1;
+    let constants = FrameConstants {
         view,
         projection,
         jitter: input.jitter,
         motion_scale: input.vectors_scale,
         reset_history: u32::from(input.reset || !r.enabled),
-        frame_render_time: crate::xepacing::render_time_ms() as f32,
+        frame_render_time: if unlocked { larp_xefg::render_time_ms() as f32 } else { 0.0 },
     };
-    crate::xepacing::note_fed_frame_time(f64::from(constants.frame_render_time));
+    if unlocked {
+        larp_xefg::note_fed_frame_time(f64::from(constants.frame_render_time));
+    }
     let raw = list.as_raw();
     // SAFETY: a live context and an open list; the resources live until the list has run (the frame's copies are
     // kept by the next frame's dispatch only after this present).
@@ -759,6 +768,9 @@ fn set_enabled(api: &Api, r: &mut Running, on: bool) {
             r.meter.pauses += 1;
             SHOWN_EACH.store(0, Relaxed);
             crate::dlssfg::OBSERVED.clear();
+            if UNLOCKED.load(Relaxed) > 1 {
+                larp_xefg::reset_pacing_state();
+            }
         }
     }
 }
