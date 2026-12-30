@@ -190,6 +190,12 @@ fn load() -> Result<Api, String> {
     let dir = upscale::folder("xess", &FILES).ok_or("missing XeSS FG or XeLL")?;
     let xell = upscale::load(&dir, FILES[1])?;
     let fg = upscale::load(&dir, FILES[0])?;
+    if super::xeunlock::enabled() {
+        match super::xeunlock::apply(fg as *mut c_void, 5) {
+            Ok(build) => tracing::info!(%build, "XeSS frame generation: Native unlocked up to 6x"),
+            Err(why) => tracing::warn!(%why, "XeSS frame generation: Native unlock skipped"),
+        }
+    }
     let find = upscale::export;
     macro_rules! f {
         ($m:expr, $n:literal) => {
@@ -494,7 +500,7 @@ impl Running {
         if flags != INIT_INVERTED_DEPTH {
             return self.disable();
         }
-        let count = count.min(self.offered - 1);
+        let count = count.min(self.offered.saturating_sub(1));
         let api = self.api;
         let fg = self.fg.0;
         if count != self.count {

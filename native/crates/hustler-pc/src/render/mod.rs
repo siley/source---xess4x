@@ -89,6 +89,7 @@ mod upscale;
 pub(crate) mod framegen;
 mod fsrfg;
 mod xefg;
+mod xeunlock;
 mod int8;
 mod rr;
 pub(crate) mod sharpen;
