@@ -164,14 +164,19 @@ function selectedRuntimes() {
   }, state.boot?.platform?.agility)
 }
 
+function xessMfgUnlocked(): boolean {
+  const env = state.config?.launch?.customEnv ?? ''
+  return /(^|[;\s])LARP_XESS_MFG_UNLOCK\s*=\s*(1|on|true|yes)($|[;\s])/i.test(env)
+}
+
 function frameGenerationOptions(): SegmentedOption[] {
   const gen = settingValue('frame_generator')
-  const xessNonIntel = gen === 'xess' && !isIntelGpu()
+  const xessNonIntel = gen === 'xess' && !isIntelGpu() && !xessMfgUnlocked()
   const fsrOnly2x = gen === 'fsr' || (!isNvidiaGpu() && gen === 'default')
   if (!xessNonIntel && !fsrOnly2x) return segmentedTitleControls.frame_generation
   const reason = fsrOnly2x
     ? 'FSR Frame Generation supports 2× only.'
-    : 'Intel XeSS Frame Generation runs at 2× on NVIDIA/AMD GPUs (3×/4× require Intel Arc).'
+    : 'Intel XeSS Frame Generation runs at 2× on NVIDIA/AMD GPUs (3×/4× require Intel Arc or LARP_XESS_MFG_UNLOCK=1).'
   return segmentedTitleControls.frame_generation.map(opt =>
     opt.value === '3x' || opt.value === '4x' ? { ...opt, disabled: true, title: reason } : opt,
   )

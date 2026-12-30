@@ -9,7 +9,7 @@ import { defaultUpscalerMode, launchFields, outputSize, segmentedTitleControls }
 const source = modules.find(m => m.fileName === 'graphics-presets.ts')
 const names = ['runtimeInstallStatus', 'runtimePercent', 'drawRuntimeProgress', 'frameGenProvider', 'warnNeuralRendering', 'launchHook', 'selectedLaunchHook', 'unlockerRelevant', 'selectedFrameGenProvider', 'neuralRenderingWarning', 'settingValue', 'dlssFgStackState', 'renderPresetRow', 'graphicsParts', 'graphicsSummary',
   'presetControls', 'verdict', 'renderGraphicsTop', 'showPreset', 'focusRow', 'runAction',
-  'applySetupFix', 'recommendedPreset', 'frameGenerationOptions', 'frameGeneratorNotes', 'selectedRuntimes', 'runtimePlan', 'vendor', 'isTitleModified',
+  'applySetupFix', 'recommendedPreset', 'isIntelGpu', 'xessMfgUnlocked', 'frameGenerationOptions', 'frameGeneratorNotes', 'selectedRuntimes', 'runtimePlan', 'vendor', 'isTitleModified',
   'renderConsoleProfileControl', 'renderChoices', 'renderSegmentedHtml', 'renderLaunchFieldRow', 'fields',
   'displayChoice', 'isAutoDefault', 'defaultChoiceLabel', 'renderPlayProfiles', 'renderDlssRuntimeCallouts', 'defaultResolutionLabel', 'formatChoiceLabel']
 const nodes = [
@@ -357,6 +357,20 @@ test('Radeon treats imported DLSS generation as Auto, limits it to 2× and keeps
   app.undoGraphicsPreset()
   assert.equal(app.values.frame_generator, 'dlss')
   assert.equal(app.values.frame_generation, '4x')
+})
+
+test('XeSS 3×/4× unlock on non-Intel GPUs only when LARP_XESS_MFG_UNLOCK is enabled', () => {
+  const app = fixture('rdna3')
+  app.hardware.vendorId = 0x1002
+  app.values.frame_generator = 'xess'
+  app.config.launch.customEnv = ''
+  assert.deepEqual(app.frameGenerationOptions().filter(o => o.disabled).map(o => o.value), ['3x', '4x'])
+  app.config.launch.customEnv = 'LARP_XESS_MFG_UNLOCK=0'
+  assert.deepEqual(app.frameGenerationOptions().filter(o => o.disabled).map(o => o.value), ['3x', '4x'])
+  for (const val of ['1', 'on', 'true', 'YES']) {
+    app.config.launch.customEnv = `LARP_NATIVE_RADEON=1; LARP_XESS_MFG_UNLOCK=${val};`
+    assert.deepEqual(app.frameGenerationOptions().filter(o => o.disabled), [], val)
+  }
 })
 
 test('Recommended settings clear Pro when switching to Series S and preserve ordinary Series X tweaks', async () => {
