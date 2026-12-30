@@ -527,6 +527,9 @@ impl Running {
             // SAFETY: positive, within the queried limit.
             checked("interpolation count", unsafe { (api.set_interpolated)(fg, count) })?;
             self.count = count;
+            if UNLOCKED.load(Relaxed) > 1 {
+                larp_xefg::reset_pacing_state();
+            }
         }
         let resource = |kind, texture: &ID3D12Resource, size, state: D3D12_RESOURCE_STATES| ResourceData {
             kind,
@@ -537,16 +540,16 @@ impl Running {
             incoming_state: state.0,
         };
         let (view, projection) = camera.matrices();
-        let unlocked = UNLOCKED.load(Relaxed) > 1;
+        let paced_mfg = UNLOCKED.load(Relaxed) > 1 && count >= 2;
         let constants = FrameConstants {
             view,
             projection,
             jitter: s.jitter,
             motion_scale: s.motion_scale.map(|v| if v == 0.0 { 1.0 } else { v }),
             reset_history: u32::from(s.reset || !self.enabled),
-            frame_render_time: if unlocked { larp_xefg::render_time_ms() as f32 } else { 0.0 },
+            frame_render_time: if paced_mfg { larp_xefg::render_time_ms() as f32 } else { 0.0 },
         };
-        if unlocked {
+        if paced_mfg {
             larp_xefg::note_fed_frame_time(f64::from(constants.frame_render_time));
         }
         // SAFETY: open list. ONLY_NOW records copies on this list. Flight retains the inputs until its fence passes.

@@ -165,6 +165,7 @@ const MOST_MULTIPLIER: u32 = 4;
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 static UNLOCKED: AtomicU32 = AtomicU32::new(0);
+static ACTIVE_INTERPOLATED: AtomicU32 = AtomicU32::new(0);
 
 /// The multiplier asked for (`LARP_XESS_FG` or `settings.ini` `frame_generator = xess`:
 /// 2 to 4; anything else: off).
@@ -194,7 +195,9 @@ fn reserved_frames(state: Startup, requested: u32, offered: u32) -> u32 {
 }
 
 pub(crate) fn reserved_generated_each() -> u32 {
-    reserved_frames(startup(), asked(), most())
+    let active = ACTIVE_INTERPOLATED.load(Relaxed);
+    let requested = if active > 0 { active.saturating_add(1) } else { asked() };
+    reserved_frames(startup(), requested, most())
 }
 
 /// Intel's swap chain presents in this run (made at the swap chain's creation). Read without [`RUNNING`]'s lock: the
@@ -311,7 +314,7 @@ fn load() -> Result<Api, String> {
     };
     let xell = open("libxell.dll")?;
     let fg = open("libxess_fg.dll")?;
-    if asked() > 2 && larp_xefg::unlock_opted_in() {
+    if larp_xefg::unlock_opted_in() {
         let is_intel = crate::vendor::policy().vendor == crate::vendor::Vendor::Intel;
         if !is_intel {
             const MOST: u32 = MOST_MULTIPLIER - 1;
@@ -405,6 +408,8 @@ struct Running {
     slept: Option<u32>,
     live_at_start: u32,
     follows_live: bool,
+    max_interpolated: u32,
+    interpolated: u32,
     meter: Meter,
 }
 
@@ -523,6 +528,7 @@ fn activate<C, R>(
         Err(why) => {
             shown.store(0, Relaxed);
             most.store(0, Relaxed);
+            ACTIVE_INTERPOLATED.store(0, Relaxed);
             tracing::warn!(why, "XeSS frame generation declined the swap chain, using plain presentation");
             state.store(Startup::PlainFallback as u8, Release);
             None
@@ -602,6 +608,7 @@ fn build(
     // SAFETY: the count is within the reported (or unlocked) range.
     checked("interpolation count", unsafe { (api.set_interpolated)(fg, interpolated) })?;
     let swap_chain = proxy.cast().map_err(|e| format!("proxy cast: {e}"))?;
+    ACTIVE_INTERPOLATED.store(interpolated, Relaxed);
     let most = max_interpolated.saturating_add(1);
     tracing::info!(
         version = VERSION.get().map_or("?", String::as_str),
@@ -616,6 +623,8 @@ fn build(
         tagged: false, slept: None,
         live_at_start: crate::dlssfg::asked(),
         follows_live: false,
+        max_interpolated,
+        interpolated,
         meter: Meter::new(),
     };
     Ok((swap_chain, running, most))
@@ -659,16 +668,21 @@ pub(crate) fn tag(
         }
     }
     r.tagged = false;
-    let generate = follows_live(r.live_at_start, crate::dlssfg::asked(), &mut r.follows_live);
     let Some(input) = crate::dlssfg::take_for_xefg() else {
         r.meter.untagged += 1;
         set_enabled(api, r, false);
         return None;
     };
-    if !generate {
+    let Some(count) = live_interpolated(
+        r.live_at_start,
+        r.interpolated,
+        crate::dlssfg::asked(),
+        r.max_interpolated,
+        &mut r.follows_live,
+    ) else {
         set_enabled(api, r, false);
         return None;
-    }
+    };
     let want = (if input.depth_inverted { INIT_INVERTED_DEPTH } else { 0 })
         | (if input.vectors_jittered { INIT_JITTERED_MV } else { 0 })
         | (if input.vectors_at_output { INIT_HIGH_RES_MV } else { 0 });
@@ -680,6 +694,27 @@ pub(crate) fn tag(
         set_enabled(api, r, false);
         return None;
     }
+    if count > 0 && count != r.interpolated {
+        set_enabled(api, r, false);
+        // SAFETY: count is positive and within the reported (or unlocked) range.
+        let code = unsafe { (api.set_interpolated)(r.fg, count) };
+        if code != SUCCESS {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Relaxed) {
+                tracing::warn!(code, count, "XeSS frame generation: could not change multiplier; paused (said once)");
+            }
+            return None;
+        }
+        r.interpolated = count;
+        ACTIVE_INTERPOLATED.store(count, Relaxed);
+        if UNLOCKED.load(Relaxed) > 1 {
+            larp_xefg::reset_pacing_state();
+        }
+        tracing::info!(
+            multiplier = count.saturating_add(1),
+            "XeSS frame generation: multiplier updated live"
+        );
+    }
     let tag = |kind: u32, res: &ID3D12Resource, size: [u32; 2], state: D3D12_RESOURCE_STATES| ResourceData {
         kind,
         validity: RV_ONLY_NOW,
@@ -690,16 +725,16 @@ pub(crate) fn tag(
     };
     let rest = crate::dlssfg::XEFG_INPUT_STATE;
     let (view, projection) = input.camera.map_or((IDENTITY, IDENTITY), |(v, p)| (flat(v), flat(p)));
-    let unlocked = UNLOCKED.load(Relaxed) > 1;
+    let paced_mfg = UNLOCKED.load(Relaxed) > 1 && r.interpolated >= 2;
     let constants = FrameConstants {
         view,
         projection,
         jitter: input.jitter,
         motion_scale: input.vectors_scale,
         reset_history: u32::from(input.reset || !r.enabled),
-        frame_render_time: if unlocked { larp_xefg::render_time_ms() as f32 } else { 0.0 },
+        frame_render_time: if paced_mfg { larp_xefg::render_time_ms() as f32 } else { 0.0 },
     };
-    if unlocked {
+    if paced_mfg {
         larp_xefg::note_fed_frame_time(f64::from(constants.frame_render_time));
     }
     let raw = list.as_raw();
@@ -734,10 +769,19 @@ pub(crate) fn tag(
 
 // Adapted from hombx / vodka-rdna 56b14f0a (GPL-3.0-or-later).
 /// Allow `LARP_XESS_FG` to start with the menu off. After the first change,
-/// F10 controls generation while the startup multiplier stays fixed.
-fn follows_live(start: u32, live: u32, follows: &mut bool) -> bool {
+/// F10 controls both generation and the multiplier, clamped to `max_interpolated`.
+fn live_interpolated(
+    start: u32,
+    startup_interpolated: u32,
+    live: u32,
+    max_interpolated: u32,
+    follows: &mut bool,
+) -> Option<u32> {
     *follows |= live != start;
-    !*follows || live > 0
+    if !*follows {
+        return Some(startup_interpolated);
+    }
+    (live > 0).then(|| live.min(max_interpolated))
 }
 
 fn claim_sleep(slept: &mut Option<u32>, id: u32) -> bool {
@@ -845,21 +889,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn menu_off_pauses_and_on_resumes() {
+    fn variable_only_run_follows_live_switches_and_preserves_startup_until_change() {
         let mut follows = false;
-        assert!(follows_live(1, 1, &mut follows));
-        assert!(!follows_live(1, 0, &mut follows));
-        assert!(follows_live(1, 2, &mut follows));
-        assert!(!follows_live(1, 0, &mut follows));
-        assert!(follows_live(1, 1, &mut follows));
+        assert_eq!(live_interpolated(0, 2, 0, 3, &mut follows), Some(2));
+        assert!(!follows);
+        assert_eq!(live_interpolated(0, 2, 3, 3, &mut follows), Some(3));
+        assert!(follows);
+        assert_eq!(live_interpolated(0, 2, 1, 3, &mut follows), Some(1));
+        assert_eq!(live_interpolated(0, 2, 0, 3, &mut follows), None);
+        assert_eq!(live_interpolated(0, 2, 2, 3, &mut follows), Some(2));
     }
 
     #[test]
-    fn variable_only_run_generates_until_the_menu_changes() {
+    fn live_switch_from_2x_scales_when_unlocked_and_clamps_when_locked() {
         let mut follows = false;
-        assert!(follows_live(0, 0, &mut follows));
-        assert!(follows_live(0, 1, &mut follows));
-        assert!(!follows_live(0, 0, &mut follows));
+        assert_eq!(live_interpolated(1, 1, 1, 3, &mut follows), Some(1));
+        assert!(!follows);
+        assert_eq!(live_interpolated(1, 1, 2, 3, &mut follows), Some(2));
+        assert!(follows);
+        assert_eq!(live_interpolated(1, 1, 3, 3, &mut follows), Some(3));
+        assert_eq!(live_interpolated(1, 1, 1, 3, &mut follows), Some(1));
+
+        let mut locked_follows = false;
+        assert_eq!(live_interpolated(1, 1, 1, 1, &mut locked_follows), Some(1));
+        assert!(!locked_follows);
+        assert_eq!(live_interpolated(1, 1, 2, 1, &mut locked_follows), Some(1));
+        assert!(locked_follows);
+        assert_eq!(live_interpolated(1, 1, 3, 1, &mut locked_follows), Some(1));
+        assert_eq!(live_interpolated(1, 1, 1, 1, &mut locked_follows), Some(1));
     }
 
     #[test]
